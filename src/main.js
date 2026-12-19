@@ -8,6 +8,7 @@ const fs = require('node:fs');
 
 const Store = require('electron-store');
 const offlineStore = new Store({ name: 'offline-data' });
+const settingsStore = new Store({ name: 'settings' });
 
 if (require('electron-squirrel-startup')) app.quit();
 // Auto-update only makes sense in a packaged, installed build — running it
@@ -83,6 +84,8 @@ const createCustomerWindow = () => {
     frame: false,
     webPreferences: {
       preload: MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY,
+      // Tells preload.js to expose only the cart-display API to this window
+      additionalArguments: ['--customer-display'],
       contextIsolation: true,
       nodeIntegration: false,
     },
@@ -104,7 +107,12 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
-  app.setLoginItemSettings({ openAtLogin: true });
+  // Start with Windows is on by default for a packaged app, but only the first time —
+  // after that the user's choice (sidebar toggle) is respected.
+  if (app.isPackaged && !settingsStore.get('autoStartInitialized')) {
+    app.setLoginItemSettings({ openAtLogin: true });
+    settingsStore.set('autoStartInitialized', true);
+  }
 });
 
 app.on('window-all-closed', () => {
@@ -333,3 +341,9 @@ ipcMain.handle('maximize-window', () => {
 });
 
 ipcMain.handle('get-app-version', () => app.getVersion());
+ipcMain.handle('get-auto-start', () => app.getLoginItemSettings().openAtLogin);
+ipcMain.handle('set-auto-start', (event, enabled) => {
+  if (!app.isPackaged) return false; // dev builds must never register themselves to start with Windows
+  app.setLoginItemSettings({ openAtLogin: !!enabled });
+  return app.getLoginItemSettings().openAtLogin;
+});

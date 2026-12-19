@@ -46,9 +46,21 @@ export const reduceCachedStock = async (cartItems) => {
 
 export const queueOfflineSale = (payload) => window.electronAPI.offlineCache.addToQueue(payload);
 
+// Sales waiting to sync (rejected ones are counted separately by getFailedSales)
 export const getPendingSyncCount = async () => {
   const queue = await window.electronAPI.offlineCache.getQueue();
-  return queue.length;
+  return queue.filter((q) => !q.failed).length;
+};
+
+// Temporary receipt number for a sale made offline: TEMP-001, TEMP-002, ...
+// The real receipt number is assigned by the server once the sale syncs.
+export const nextOfflineReceiptNo = () => {
+  let n = 1;
+  try {
+    n = (parseInt(localStorage.getItem('tg_offline_receipt_seq'), 10) || 0) + 1;
+    localStorage.setItem('tg_offline_receipt_seq', String(n));
+  } catch { n = Date.now() % 1000; }
+  return `TEMP-${String(n).padStart(3, '0')}`;
 };
 
 export const getFailedSales = async () => {

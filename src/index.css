@@ -152,6 +152,13 @@ table tbody tr:hover td { background: #FAFAFA; }
 .badge-pink { background: var(--pink-light); color: var(--pink-dark); }
 .badge-gray { background: #F5F5F5; color: var(--text-sub); }
 
+/* ── Alerts ──────────────────────────────────────────────── */
+.alert { padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid transparent; border-left-width: 4px; font-size: 13px; font-weight: 600; line-height: 1.45; }
+.alert-success { background: var(--success-bg); color: var(--success); border-color: #C8E6C9; border-left-color: var(--success); }
+.alert-danger, .alert-error { background: var(--danger-bg); color: var(--danger); border-color: #FFCDD2; border-left-color: var(--danger); }
+.alert-warning { background: var(--warning-bg); color: var(--warning); border-color: #FFE0B2; border-left-color: var(--warning); }
+.alert-info { background: var(--info-bg); color: var(--info); border-color: #BBDEFB; border-left-color: var(--info); }
+
 /* ── Modal ───────────────────────────────────────────────── */
 .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center; z-index: 1000; animation: fadeIn 0.15s ease; }
 .modal { background: var(--card); border-radius: var(--radius-lg); padding: 28px; width: 500px; max-width: 95vw; max-height: 90vh; overflow-y: auto; animation: slideUp 0.2s ease; box-shadow: var(--shadow-lg); }

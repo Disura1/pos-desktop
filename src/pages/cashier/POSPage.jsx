@@ -7,7 +7,7 @@ import { getSaleDetail } from '../../services/saleService';
 import { printReceipt } from '../../utils/printUtils';
 import { fmtCurrency, calcDiscount } from '../../utils/formatters';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
-import { cacheCatalog, queueOfflineSale, syncOfflineQueue, isNetworkError, searchCachedCatalog, findInCachedCatalog, reduceCachedStock, getFailedSales, retryFailedSale, discardQueuedSale } from '../../services/offlineService';
+import { cacheCatalog, queueOfflineSale, syncOfflineQueue, isNetworkError, searchCachedCatalog, findInCachedCatalog, getPendingSyncCount, nextOfflineReceiptNo, reduceCachedStock, getFailedSales, retryFailedSale, discardQueuedSale } from '../../services/offlineService';
 import { holdSale, getHeldSales, resumeSale, deleteHeldSale } from '../../services/heldSaleService';
 
 const POSPage = () => {
@@ -30,6 +30,9 @@ const POSPage = () => {
   const [showCardModal, setShowCardModal] = useState(false);
   const [pendingCardPayload, setPendingCardPayload] = useState(null);
   const [failedSales, setFailedSales] = useState([]);
+  const [pendingCount, setPendingCount] = useState(0);
+  const searchTimer = useRef(null);
+  const searchSeq = useRef(0);
   const [showFailedPanel, setShowFailedPanel] = useState(false);
   const submittingRef = useRef(false);
 
@@ -96,11 +99,12 @@ const POSPage = () => {
   }, [branchId, isOnline]);
 
   // Try to push any queued offline sales every 20 seconds once back online
-  const refreshFailedSales = useCallback(() => {
+  const refreshQueueStatus = useCallback(() => {
     getFailedSales().then(setFailedSales).catch(() => {});
+    getPendingSyncCount().then(setPendingCount).catch(() => {});
   }, []);
 
-  useEffect(() => { refreshFailedSales(); }, [refreshFailedSales]);
+  useEffect(() => { refreshQueueStatus(); }, [refreshQueueStatus]);
 
   useEffect(() => {
     if (!isOnline) return;
@@ -109,10 +113,10 @@ const POSPage = () => {
         if (success) showMsg('success', '✅ An offline sale was synced successfully.');
         else showMsg('error', `⚠️ An offline sale failed to sync: ${error}`);
       });
-      refreshFailedSales();
+      refreshQueueStatus();
     }, 20000);
     return () => clearInterval(t);
-  }, [isOnline, refreshFailedSales]);
+  }, [isOnline, refreshQueueStatus]);
 
   const showMsg = (type, msg) => {
     if (type === 'success') { setSuccessMsg(msg); setTimeout(() => setSuccessMsg(''), 3000); }
@@ -129,14 +133,21 @@ const POSPage = () => {
       }
       return [...prev, { ...product, quantity: 1, price: parseFloat(product.price || product.base_price) }];
     });
+    clearTimeout(searchTimer.current);
+    searchSeq.current += 1;
     setSearchQ('');
     setSearchResults([]);
     scanRef.current?.focus();
   }, []);
 
+  useEffect(() => () => clearTimeout(searchTimer.current), []);
+
   const handleScan = async (e) => {
     if (e.key !== 'Enter' || !barcode.trim()) return;
     const code = barcode.trim();
+    // A scan finishes with Enter — don't let the typing-search fire for the scanned code
+    clearTimeout(searchTimer.current);
+    searchSeq.current += 1;
     try {
       const product = await scanProductByBarcode(code, branchId);
       addToCart(product);
@@ -152,17 +163,21 @@ const POSPage = () => {
     setBarcode('');
   };
 
-  const handleSearch = async (q) => {
+  const runSearch = async (q) => {
+    const seq = ++searchSeq.current; // lets us ignore a slow, outdated response
     setSearchQ(q);
     if (q.length < 2) { setSearchResults([]); return; }
     try {
       const results = await searchProducts(q, branchId);
+      if (seq !== searchSeq.current) return;
       // Only show variants that are active for this branch
       setSearchResults((results || []).filter(r => r.is_active_here === true));
     } catch (err) {
+      if (seq !== searchSeq.current) return;
       if (isNetworkError(err)) {
         // Offline — search the catalog saved on this computer
         const cached = await searchCachedCatalog(q);
+        if (seq !== searchSeq.current) return;
         setSearchResults(cached);
         if (cached.length === 0) showMsg('error', 'Offline — no matching item in the saved catalog');
       } else if (err.response?.status !== 400) {
@@ -189,7 +204,7 @@ const POSPage = () => {
   const subtotal = cart.reduce((sum, i) => sum + i.price * i.quantity, 0);
   const discountAmt = selectedDiscount
     ? calcDiscount(subtotal, selectedDiscount)
-    : (parseFloat(adhocDiscount) > 0 ? Math.min(parseFloat(adhocDiscount), subtotal) : 0);
+    : (Number.isFinite(parseFloat(adhocDiscount)) && parseFloat(adhocDiscount) > 0 ? Math.min(parseFloat(adhocDiscount), subtotal) : 0);
   const total = Math.max(0, subtotal - discountAmt);
   const change = Math.max(0, parseFloat(amountTendered || 0) - total);
 
@@ -205,7 +220,7 @@ const POSPage = () => {
   const buildPayload = () => ({
     cart: cart.map(i => ({ sku: i.sku, quantity: i.quantity, variant_price: i.price, base_price: i.price })),
     subtotal, discountId: selectedDiscount?.id || null,
-    adhocDiscountAmount: !selectedDiscount && parseFloat(adhocDiscount) > 0 ? parseFloat(adhocDiscount) : null,
+    adhocDiscountAmount: !selectedDiscount && Number.isFinite(parseFloat(adhocDiscount)) && parseFloat(adhocDiscount) > 0 ? parseFloat(adhocDiscount) : null,
     discountAmount: discountAmt, total, paymentMethod,
     amountTendered: parseFloat(amountTendered || total), branchId,
     clientRef: crypto.randomUUID(),
@@ -290,6 +305,7 @@ const POSPage = () => {
     // saleDate keeps the real sale time; clientRef stops a double-save if the server did get it.
     try {
       await queueOfflineSale({ ...payload, saleDate: attemptedAt });
+      refreshQueueStatus();
     } catch {
       showMsg('error', 'Could not save the sale. Please try again.');
       return;
@@ -306,7 +322,7 @@ const POSPage = () => {
       if (payload.paymentMethod === 'cash') {
         window.electronAPI?.openCashDrawer?.();
       }
-      const offlineReceiptNo = `OFFLINE-${Date.now()}`;
+      const offlineReceiptNo = nextOfflineReceiptNo();
       await printReceipt({
         sale: {
           receipt_number: offlineReceiptNo,
@@ -396,7 +412,14 @@ const POSPage = () => {
               className="pos-scan-input"
               placeholder="🔍 Scan QR code or type product name..."
               value={barcode}
-              onChange={e => { setBarcode(e.target.value); if (e.target.value) handleSearch(e.target.value); }}
+              onChange={e => {
+                const v = e.target.value;
+                setBarcode(v);
+                // Wait for a pause in typing/scanning instead of searching on every character
+                clearTimeout(searchTimer.current);
+                searchSeq.current += 1;
+                if (v) searchTimer.current = setTimeout(() => runSearch(v), 300);
+              }}
               onKeyDown={handleScan}
             />
             {barcode && (
@@ -504,6 +527,12 @@ const POSPage = () => {
           {!isOnline && (
             <div className="alert alert-danger" style={{ margin: '0 14px 10px' }}>
               🔴 Offline — sales will be saved locally and synced automatically
+            </div>
+          )}
+
+          {pendingCount > 0 && (
+            <div className="alert alert-warning" style={{ margin: '0 14px 10px' }}>
+              ⏳ {pendingCount} offline sale{pendingCount > 1 ? 's' : ''} waiting to sync
             </div>
           )}
 
@@ -691,7 +720,7 @@ const POSPage = () => {
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--danger)', marginBottom: 8 }}>{f.error}</div>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <button className="btn btn-sm btn-primary" onClick={async () => { await retryFailedSale(f.localId); refreshFailedSales(); showMsg('success', 'Queued for retry — it will sync shortly.'); }}>
+                  <button className="btn btn-sm btn-primary" onClick={async () => { await retryFailedSale(f.localId); refreshQueueStatus(); showMsg('success', 'Queued for retry — it will sync shortly.'); }}>
                     Retry
                   </button>
                   <button
@@ -699,7 +728,7 @@ const POSPage = () => {
                     onClick={async () => {
                       if (!window.confirm('Discard this sale? It will NOT be recorded in the system and cannot be recovered.')) return;
                       await discardQueuedSale(f.localId);
-                      refreshFailedSales();
+                      refreshQueueStatus();
                     }}
                   >
                     Discard

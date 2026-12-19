@@ -130,7 +130,7 @@ const AppInner = () => {
       case "cashier-products": return <CategoryManager />;
       case "cashier-search":   return <ProductSearch />;
       case "categories":       return <CategoryManager />;
-      case "cashier-returns":  return <ReturnsPage />;
+      case "cashier-returns":  return <ReturnsPage onGoToPOS={() => setView("pos")} />;
       default:
         return (
           <div className="page-content">

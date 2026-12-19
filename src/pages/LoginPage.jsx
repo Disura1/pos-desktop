@@ -17,6 +17,7 @@ const LoginPage = () => {
     return '';
   });
   const [showPw, setShowPw]     = useState(false);
+  const [slow, setSlow]         = useState(false);
   const [appVersion, setAppVersion] = useState('');
 
   useEffect(() => {
@@ -29,6 +30,8 @@ const LoginPage = () => {
     e.preventDefault();
     setError('');
     setLoading(true);
+    // A sleeping server can take up to a minute to wake — tell the user it's working
+    const slowTimer = setTimeout(() => setSlow(true), 4000);
     try {
       const data = await login(creds);
       authLogin(data.user, data.token);
@@ -39,6 +42,8 @@ const LoginPage = () => {
           : 'Cannot reach the server. Please check the internet connection and try again.'
       );
     } finally {
+      clearTimeout(slowTimer);
+      setSlow(false);
       setLoading(false);
     }
   };
@@ -117,6 +122,11 @@ const LoginPage = () => {
           >
             {loading ? <span className="spinner" /> : '🔑 Sign In'}
           </button>
+          {slow && (
+            <div style={{ marginTop: 10, textAlign: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
+              Connecting to the server… this can take up to a minute if it was idle. Please wait.
+            </div>
+          )}
         </form>
 
         <p style={{ textAlign: 'center', fontSize: 11, color: 'var(--text-muted)', marginTop: 24 }}>

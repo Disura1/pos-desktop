@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState, useEffect } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { initials } from "../../utils/formatters";
 import logo from "../../assets/logo.jpg";
@@ -43,6 +43,15 @@ const IS_WEB = process.env.IS_WEB === 'true';
 
 const Sidebar = ({ currentView, setView, onClose }) => {
   const { user, logout } = useAuth();
+  // null = not available (web build) or still loading
+  const [autoStart, setAutoStart] = useState(null);
+  useEffect(() => {
+    window.electronAPI?.getAutoStart?.().then(setAutoStart).catch(() => {});
+  }, []);
+  const toggleAutoStart = async () => {
+    const next = await window.electronAPI.setAutoStart(!autoStart);
+    setAutoStart(next);
+  };
   if (!user) return null;
 
   let navItems = NAV_MAP[user.role] || CASHIER_NAV;
@@ -191,6 +200,16 @@ const Sidebar = ({ currentView, setView, onClose }) => {
         <button className="sidebar-logout-btn" onClick={logout}>
           ⬅ Sign Out
         </button>
+
+        {autoStart !== null && (
+          <label
+            style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--text-muted)', padding: '8px 12px 0', cursor: 'pointer' }}
+            title="Open this app automatically when Windows starts"
+          >
+            <input type="checkbox" checked={autoStart} onChange={toggleAutoStart} />
+            Start with Windows
+          </label>
+        )}
 
         {/* Developer credit */}
         <div style={{
