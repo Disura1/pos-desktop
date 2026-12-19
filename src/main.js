@@ -24,6 +24,8 @@ if (app.isPackaged) {
 let mainWindow;
 let tray;
 let customerWindow = null;
+let lastCartData = null; // so a display switched on mid-sale shows the current cart
+const isCustomerDisplayEnabled = () => settingsStore.get('customerDisplayEnabled', false); // off by default
 
 // __dirname is .webpack/main/ after bundling — assets are copied there by CopyWebpackPlugin
 const ICON_PATH = path.join(__dirname, 'assets', 'icon.ico');
@@ -74,6 +76,8 @@ const createCustomerWindow = () => {
   const displays = screen.getAllDisplays();
   const externalDisplay = displays.find((d) => d.bounds.x !== 0 || d.bounds.y !== 0);
   if (!externalDisplay) return; // only one screen — nothing to open
+  if (!isCustomerDisplayEnabled()) return; // turned off by the cashier
+  if (customerWindow) return;
 
   customerWindow = new BrowserWindow({
     x: externalDisplay.bounds.x,
@@ -91,6 +95,9 @@ const createCustomerWindow = () => {
     },
   });
   customerWindow.loadURL(`${MAIN_WINDOW_WEBPACK_ENTRY}?customerDisplay=1`);
+  customerWindow.webContents.once('did-finish-load', () => {
+    if (lastCartData) customerWindow?.webContents.send('cart-updated', lastCartData);
+  });
   customerWindow.on('closed', () => { customerWindow = null; });
 };
 
@@ -122,16 +129,26 @@ app.on('window-all-closed', () => {
 // ── IPC Handlers ──────────────────────────────────────────────────
 
 ipcMain.handle('cart-update', (event, cartData) => {
+  if (!isCustomerDisplayEnabled()) return; // display is off — nothing to update
+  lastCartData = cartData;
   customerWindow?.webContents.send('cart-updated', cartData);
 });
 
+const EXPORT_FILTERS = {
+  csv:  { name: 'CSV',   extensions: ['csv'] },
+  xlsx: { name: 'Excel', extensions: ['xlsx'] },
+  pdf:  { name: 'PDF',   extensions: ['pdf'] },
+};
 ipcMain.handle('export-file', async (event, { defaultName, content }) => {
+  const ext = String(defaultName || '').split('.').pop().toLowerCase();
   const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
     defaultPath: defaultName,
-    filters: [{ name: 'CSV', extensions: ['csv'] }],
+    filters: [EXPORT_FILTERS[ext] || EXPORT_FILTERS.csv],
   });
   if (canceled || !filePath) return { saved: false };
-  fs.writeFileSync(filePath, content, 'utf-8');
+  // Text (CSV) is written as UTF-8; binary files (xlsx / pdf) arrive as bytes
+  if (typeof content === 'string') fs.writeFileSync(filePath, content, 'utf-8');
+  else fs.writeFileSync(filePath, Buffer.from(content));
   return { saved: true, path: filePath };
 });
 
@@ -341,6 +358,17 @@ ipcMain.handle('maximize-window', () => {
 });
 
 ipcMain.handle('get-app-version', () => app.getVersion());
+ipcMain.handle('get-customer-display', () => ({
+  enabled: isCustomerDisplayEnabled(),
+  // lets the UI say "no second screen detected" instead of looking broken
+  hasSecondScreen: screen.getAllDisplays().some((d) => d.bounds.x !== 0 || d.bounds.y !== 0),
+}));
+ipcMain.handle('set-customer-display', (event, enabled) => {
+  settingsStore.set('customerDisplayEnabled', !!enabled);
+  if (enabled) createCustomerWindow();
+  else if (customerWindow) customerWindow.close();
+  return isCustomerDisplayEnabled();
+});
 ipcMain.handle('get-auto-start', () => app.getLoginItemSettings().openAtLogin);
 ipcMain.handle('set-auto-start', (event, enabled) => {
   if (!app.isPackaged) return false; // dev builds must never register themselves to start with Windows

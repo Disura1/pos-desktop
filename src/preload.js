@@ -19,6 +19,8 @@ if (process.argv.includes('--customer-display')) {
     minimizeWindow: () => ipcRenderer.invoke('minimize-window'),
     maximizeWindow: () => ipcRenderer.invoke('maximize-window'),
     getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+  getCustomerDisplay: () => ipcRenderer.invoke('get-customer-display'),
+  setCustomerDisplay: (enabled) => ipcRenderer.invoke('set-customer-display', enabled),
   getAutoStart: () => ipcRenderer.invoke('get-auto-start'),
   setAutoStart: (enabled) => ipcRenderer.invoke('set-auto-start', enabled),
     onLowStockAlert: (callback) => {

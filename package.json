@@ -49,9 +49,13 @@
     "electron-squirrel-startup": "^1.0.1",
     "electron-store": "^8.2.0",
     "jsbarcode": "^3.12.3",
+    "jspdf": "^4.2.1",
+    "jspdf-autotable": "^5.0.9",
+    "qrcode": "^1.5.4",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",
     "recharts": "^3.8.1",
-    "update-electron-app": "^3.3.0"
+    "update-electron-app": "^3.3.0",
+    "write-excel-file": "^4.1.20"
   }
 }

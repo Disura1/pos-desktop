@@ -48,6 +48,15 @@ const Sidebar = ({ currentView, setView, onClose }) => {
   useEffect(() => {
     window.electronAPI?.getAutoStart?.().then(setAutoStart).catch(() => {});
   }, []);
+  const [customerDisplay, setCustomerDisplay] = useState(null); // { enabled, hasSecondScreen }
+  useEffect(() => {
+    if (user?.role !== "Cashier") return;
+    window.electronAPI?.getCustomerDisplay?.().then(setCustomerDisplay).catch(() => {});
+  }, [user?.role]);
+  const toggleCustomerDisplay = async () => {
+    const enabled = await window.electronAPI.setCustomerDisplay(!customerDisplay.enabled);
+    setCustomerDisplay((c) => ({ ...c, enabled }));
+  };
   const toggleAutoStart = async () => {
     const next = await window.electronAPI.setAutoStart(!autoStart);
     setAutoStart(next);
@@ -200,6 +209,16 @@ const Sidebar = ({ currentView, setView, onClose }) => {
         <button className="sidebar-logout-btn" onClick={logout}>
           ⬅ Sign Out
         </button>
+
+        {customerDisplay && (
+          <label
+            style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--text-muted)', padding: '8px 12px 0', cursor: 'pointer' }}
+            title={customerDisplay.hasSecondScreen ? 'Show the cart and total on the customer-facing screen' : 'No second screen detected — it will open when one is connected'}
+          >
+            <input type="checkbox" checked={customerDisplay.enabled} onChange={toggleCustomerDisplay} />
+            Customer display
+          </label>
+        )}
 
         {autoStart !== null && (
           <label
