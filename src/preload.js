@@ -28,5 +28,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getQueue: () => ipcRenderer.invoke('offline-get-queue'),
     addToQueue: (sale) => ipcRenderer.invoke('offline-add-queue', sale),
     removeFromQueue: (localId) => ipcRenderer.invoke('offline-remove-queue', localId),
+    updateQueueEntry: (localId, patch) => ipcRenderer.invoke('offline-update-queue', localId, patch),
   },
 });

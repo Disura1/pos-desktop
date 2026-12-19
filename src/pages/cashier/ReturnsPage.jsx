@@ -241,7 +241,7 @@ const ReturnsPage = () => {
           <div style={{ display: "flex", gap: 14, marginTop: 16, flexWrap: "wrap" }}>
             <div style={{ flex: "1 1 200px" }}>
               <label className="form-label">Reason (optional)</label>
-              <input className="form-control" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Wrong size, defective, changed mind" />
+              <input className="form-control" maxLength={255} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Wrong size, defective, changed mind" />
             </div>
           </div>
 

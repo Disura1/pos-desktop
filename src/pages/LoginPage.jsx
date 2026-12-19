@@ -7,7 +7,15 @@ const LoginPage = () => {
   const { login: authLogin } = useAuth();
   const [creds, setCreds]       = useState({ username: '', password: '' });
   const [loading, setLoading]   = useState(false);
-  const [error, setError]       = useState('');
+  const [error, setError]       = useState(() => {
+    try {
+      if (sessionStorage.getItem('tg_session_expired')) {
+        sessionStorage.removeItem('tg_session_expired');
+        return 'Your session expired. Please log in again.';
+      }
+    } catch { /* ignore */ }
+    return '';
+  });
   const [showPw, setShowPw]     = useState(false);
   const [appVersion, setAppVersion] = useState('');
 

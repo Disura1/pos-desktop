@@ -151,6 +151,16 @@ ipcMain.handle('offline-remove-queue', (event, localId) => {
   return true;
 });
 
+ipcMain.handle('offline-update-queue', (event, localId, patch) => {
+  if (typeof localId !== 'string' || !patch || typeof patch !== 'object') return false;
+  const allowed = {};
+  if ('failed' in patch) allowed.failed = !!patch.failed;
+  if ('error' in patch) allowed.error = patch.error ? String(patch.error).slice(0, 300) : null;
+  const queue = offlineStore.get('queue', []).map((q) => (q.localId === localId ? { ...q, ...allowed } : q));
+  offlineStore.set('queue', queue);
+  return true;
+});
+
 ipcMain.handle('print-receipt', async (event, receiptHtml) => {
   if (typeof receiptHtml !== 'string' || receiptHtml.length > 100000) {
     console.error('print-receipt: invalid or oversized HTML rejected');
@@ -183,28 +193,38 @@ ipcMain.handle('print-receipt', async (event, receiptHtml) => {
     height: 800,
     webPreferences: { nodeIntegration: false, contextIsolation: true },
   });
+  const closePrintWin = () => { if (!printWin.isDestroyed()) printWin.close(); };
 
-  await printWin.loadURL(`file://${tmpFile}`);
-  // Measure exact content height so the printed page has no trailing blank paper.
-  const contentHeightPx = await printWin.webContents.executeJavaScript(
-    'document.body.scrollHeight'
-  );
-  fs.unlink(tmpFile, () => {});
+  try {
+    await printWin.loadURL(`file://${tmpFile}`);
+    // Measure exact content height so the printed page has no trailing blank paper.
+    const contentHeightPx = await printWin.webContents.executeJavaScript(
+      'document.body.scrollHeight'
+    );
 
-  // Convert px (96dpi) → microns. Add 6mm (6000µm) bottom feed so the last line
-  // clears the cutter blade before the printer cuts/stops.
-  const heightMicrons = Math.round(contentHeightPx / 96 * 25.4 * 1000) + 3000;
-  const widthMicrons  = 80000; // 80mm roll
+    // Convert px (96dpi) → microns. Add 6mm (6000µm) bottom feed so the last line
+    // clears the cutter blade before the printer cuts/stops.
+    const heightMicrons = Math.round(contentHeightPx / 96 * 25.4 * 1000) + 3000;
+    const widthMicrons  = 80000; // 80mm roll
 
-  printWin.webContents.print(
-    {
-      silent: true,
-      printBackground: false,
-      margins: { marginType: 'none' },
-      pageSize: { width: widthMicrons, height: heightMicrons },
-    },
-    () => printWin.close()
-  );
+    printWin.webContents.print(
+      {
+        silent: true,
+        printBackground: false,
+        margins: { marginType: 'none' },
+        pageSize: { width: widthMicrons, height: heightMicrons },
+      },
+      closePrintWin
+    );
+    return true;
+  } catch (err) {
+    // Never leave a hidden window behind if loading or printing fails
+    console.error('print-receipt failed:', err);
+    closePrintWin();
+    return false;
+  } finally {
+    fs.unlink(tmpFile, () => {});
+  }
 });
 
 ipcMain.handle('print-label', async (event, { html, widthMicrons, heightMicrons }) => {
@@ -227,18 +247,24 @@ ipcMain.handle('print-label', async (event, { html, widthMicrons, heightMicrons 
     webPreferences: { nodeIntegration: false, contextIsolation: true },
   });
 
-  await printWin.loadURL(`file://${tmpFile}`);
-  fs.unlink(tmpFile, () => {});
-
-  printWin.webContents.print(
-    {
-      silent: true,
-      printBackground: true,
-      margins: { marginType: 'none' },
-      pageSize: { width: widthMicrons, height: heightMicrons },
-    },
-    () => printWin.close()
-  );
+  const closePrintWin = () => { if (!printWin.isDestroyed()) printWin.close(); };
+  try {
+    await printWin.loadURL(`file://${tmpFile}`);
+    printWin.webContents.print(
+      {
+        silent: true,
+        printBackground: true,
+        margins: { marginType: 'none' },
+        pageSize: { width: widthMicrons, height: heightMicrons },
+      },
+      closePrintWin
+    );
+  } catch (err) {
+    console.error('print-label failed:', err);
+    closePrintWin();
+  } finally {
+    fs.unlink(tmpFile, () => {});
+  }
 });
 
 ipcMain.handle('open-cash-drawer', async () => {

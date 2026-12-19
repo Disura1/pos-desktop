@@ -7,7 +7,7 @@ import { getSaleDetail } from '../../services/saleService';
 import { printReceipt } from '../../utils/printUtils';
 import { fmtCurrency, calcDiscount } from '../../utils/formatters';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
-import { cacheCatalog, getCachedCatalog, queueOfflineSale, syncOfflineQueue, isNetworkError } from '../../services/offlineService';
+import { cacheCatalog, queueOfflineSale, syncOfflineQueue, isNetworkError, searchCachedCatalog, findInCachedCatalog, reduceCachedStock, getFailedSales, retryFailedSale, discardQueuedSale } from '../../services/offlineService';
 import { holdSale, getHeldSales, resumeSale, deleteHeldSale } from '../../services/heldSaleService';
 
 const POSPage = () => {
@@ -29,6 +29,9 @@ const POSPage = () => {
   const [showHeldPanel, setShowHeldPanel] = useState(false);
   const [showCardModal, setShowCardModal] = useState(false);
   const [pendingCardPayload, setPendingCardPayload] = useState(null);
+  const [failedSales, setFailedSales] = useState([]);
+  const [showFailedPanel, setShowFailedPanel] = useState(false);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     getHeldSales().then(setHeldSales).catch(() => {});
@@ -37,12 +40,52 @@ const POSPage = () => {
   const branchId = user?.branchId;
 
   useEffect(() => {
-    if (!branchId) return; // don't load if no branch
-    getActiveDiscounts().then(setDiscounts).catch(() => {});
-    scanRef.current?.focus();
-  }, []);
+    if (branchId) scanRef.current?.focus();
+  }, [branchId]);
 
   const isOnline = useOnlineStatus();
+
+  // Load preset discounts; keep a copy on this computer so they still work offline
+  useEffect(() => {
+    if (!branchId) return;
+    getActiveDiscounts()
+      .then((list) => {
+        setDiscounts(list);
+        try { localStorage.setItem('tg_discounts_cache', JSON.stringify(list)); } catch { /* ignore */ }
+      })
+      .catch(() => {
+        try {
+          const cached = JSON.parse(localStorage.getItem('tg_discounts_cache') || '[]');
+          setDiscounts(Array.isArray(cached) ? cached : []);
+        } catch { setDiscounts([]); }
+      });
+  }, [branchId, isOnline]);
+
+  // If the login session expires mid-sale the app reloads to the login page.
+  // Keep the cart so it can be restored after logging in again.
+  const cartRef = useRef(cart);
+  useEffect(() => { cartRef.current = cart; }, [cart]);
+  useEffect(() => {
+    const onExpired = () => {
+      if (cartRef.current.length) {
+        try { localStorage.setItem('tg_cart_draft', JSON.stringify({ userId: user?.id, cart: cartRef.current })); } catch { /* ignore */ }
+      }
+    };
+    window.addEventListener('tg-session-expired', onExpired);
+    return () => window.removeEventListener('tg-session-expired', onExpired);
+  }, [user?.id]);
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('tg_cart_draft');
+      if (!raw) return;
+      localStorage.removeItem('tg_cart_draft');
+      const draft = JSON.parse(raw);
+      if (draft.userId === user?.id && Array.isArray(draft.cart) && draft.cart.length > 0) {
+        setCart(draft.cart);
+        showMsg('success', 'Your previous cart was restored after signing in again.');
+      }
+    } catch { /* ignore a bad draft */ }
+  }, []);
 
   // Refresh the local catalog cache every 5 minutes while online
   useEffect(() => {
@@ -53,16 +96,23 @@ const POSPage = () => {
   }, [branchId, isOnline]);
 
   // Try to push any queued offline sales every 20 seconds once back online
+  const refreshFailedSales = useCallback(() => {
+    getFailedSales().then(setFailedSales).catch(() => {});
+  }, []);
+
+  useEffect(() => { refreshFailedSales(); }, [refreshFailedSales]);
+
   useEffect(() => {
     if (!isOnline) return;
-    const t = setInterval(() => {
-      syncOfflineQueue(({ success, error }) => {
+    const t = setInterval(async () => {
+      await syncOfflineQueue(({ success, error }) => {
         if (success) showMsg('success', '✅ An offline sale was synced successfully.');
         else showMsg('error', `⚠️ An offline sale failed to sync: ${error}`);
       });
+      refreshFailedSales();
     }, 20000);
     return () => clearInterval(t);
-  }, [isOnline]);
+  }, [isOnline, refreshFailedSales]);
 
   const showMsg = (type, msg) => {
     if (type === 'success') { setSuccessMsg(msg); setTimeout(() => setSuccessMsg(''), 3000); }
@@ -92,8 +142,7 @@ const POSPage = () => {
       addToCart(product);
     } catch (err) {
       if (isNetworkError(err)) {
-        const catalog = await getCachedCatalog();
-        const found = catalog.find((p) => p.barcode === code);
+        const found = await findInCachedCatalog(code);
         if (found) { addToCart(found); setBarcode(''); return; }
         showMsg('error', `Offline — "${code}" not found in cached catalog`);
       } else {
@@ -111,7 +160,12 @@ const POSPage = () => {
       // Only show variants that are active for this branch
       setSearchResults((results || []).filter(r => r.is_active_here === true));
     } catch (err) {
-      if (err.response?.status !== 400) {
+      if (isNetworkError(err)) {
+        // Offline — search the catalog saved on this computer
+        const cached = await searchCachedCatalog(q);
+        setSearchResults(cached);
+        if (cached.length === 0) showMsg('error', 'Offline — no matching item in the saved catalog');
+      } else if (err.response?.status !== 400) {
         showMsg('error', 'Search failed — check connection');
       }
     }
@@ -122,6 +176,10 @@ const POSPage = () => {
       if (i.sku !== sku) return i;
       const newQty = i.quantity + delta;
       if (newQty <= 0) return null;
+      if (delta > 0 && i.stock_qty != null && newQty > i.stock_qty) {
+        showMsg('error', `Only ${i.stock_qty} in stock for ${i.name}`);
+        return i;
+      }
       return { ...i, quantity: newQty };
     }).filter(Boolean));
   };
@@ -168,6 +226,16 @@ const POSPage = () => {
   };
 
   const submitCheckout = async (payload) => {
+    if (submittingRef.current) return; // ignore a second click while a sale is being saved
+    submittingRef.current = true;
+    try {
+      await runCheckout(payload);
+    } finally {
+      submittingRef.current = false;
+    }
+  };
+
+  const runCheckout = async (payload) => {
     setLoading(true);
     const attemptedAt = new Date().toISOString();
     let res;
@@ -228,6 +296,7 @@ const POSPage = () => {
     }
 
     const soldItems = cart;
+    reduceCachedStock(soldItems).catch(() => {});
     setCart([]);
     setSelectedDiscount(null);
     setAdhocDiscount('');
@@ -267,7 +336,9 @@ const POSPage = () => {
       showMsg('success', '⏸ Sale held. Start a new bill anytime.');
       getHeldSales().then(setHeldSales).catch(() => {});
     } catch (err) {
-      showMsg('error', err.response?.data?.error || 'Could not hold sale');
+      showMsg('error', isNetworkError(err)
+        ? 'Holding a sale needs an internet connection. Complete the sale offline instead.'
+        : err.response?.data?.error || 'Could not hold sale');
     }
   };
 
@@ -275,8 +346,10 @@ const POSPage = () => {
     try {
       setHeldSales(await getHeldSales());
       setShowHeldPanel(true);
-    } catch {
-      showMsg('error', 'Could not load held sales');
+    } catch (err) {
+      showMsg('error', isNetworkError(err)
+        ? 'Held sales need an internet connection.'
+        : 'Could not load held sales');
     }
   };
 
@@ -431,6 +504,13 @@ const POSPage = () => {
           {!isOnline && (
             <div className="alert alert-danger" style={{ margin: '0 14px 10px' }}>
               🔴 Offline — sales will be saved locally and synced automatically
+            </div>
+          )}
+
+          {failedSales.length > 0 && (
+            <div className="alert alert-danger" style={{ margin: '0 14px 10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <span>⚠️ {failedSales.length} offline sale{failedSales.length > 1 ? 's' : ''} could not sync</span>
+              <button className="btn btn-sm btn-ghost" onClick={() => setShowFailedPanel(true)}>Review</button>
             </div>
           )}
 
@@ -591,6 +671,46 @@ const POSPage = () => {
           </div>
         </div>
       </div>
+
+      {showFailedPanel && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 200 }}>
+          <div style={{ background: 'var(--card)', borderRadius: 14, padding: 22, width: 480, maxHeight: '75vh', overflowY: 'auto', boxShadow: '0 8px 32px rgba(0,0,0,0.25)' }}>
+            <h3 style={{ margin: '0 0 4px' }}>Offline sales that could not sync</h3>
+            <p style={{ color: 'var(--text-muted)', fontSize: 12, margin: '0 0 14px' }}>
+              The server rejected these sales. Fix the cause (for example, add stock) and press Retry. Discard only removes the sale from this computer — it will never be recorded.
+            </p>
+            {failedSales.length === 0 && <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>Nothing left to review.</div>}
+            {failedSales.map((f) => (
+              <div key={f.localId} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 10, marginBottom: 8 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
+                  <span>{new Date(f.sale.saleDate || f.queuedAt).toLocaleString('en-LK')}</span>
+                  <span>{fmtCurrency(f.sale.total)}</span>
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', margin: '4px 0' }}>
+                  {f.sale.cart.map((i) => `${i.sku} × ${i.quantity}`).join(', ')}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--danger)', marginBottom: 8 }}>{f.error}</div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button className="btn btn-sm btn-primary" onClick={async () => { await retryFailedSale(f.localId); refreshFailedSales(); showMsg('success', 'Queued for retry — it will sync shortly.'); }}>
+                    Retry
+                  </button>
+                  <button
+                    className="btn btn-sm btn-ghost"
+                    onClick={async () => {
+                      if (!window.confirm('Discard this sale? It will NOT be recorded in the system and cannot be recovered.')) return;
+                      await discardQueuedSale(f.localId);
+                      refreshFailedSales();
+                    }}
+                  >
+                    Discard
+                  </button>
+                </div>
+              </div>
+            ))}
+            <button className="btn btn-ghost btn-block" style={{ marginTop: 6 }} onClick={() => setShowFailedPanel(false)}>Close</button>
+          </div>
+        </div>
+      )}
 
       {showCardModal && pendingCardPayload && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 200 }}>
