@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { login } from '../services/authService';
+import { login, wakeServer } from '../services/authService';
 import logo from '../assets/logo.jpg';
 
 const LoginPage = () => {
@@ -13,6 +13,8 @@ const LoginPage = () => {
 
   useEffect(() => {
     window.electronAPI?.getAppVersion().then(setAppVersion).catch(() => {});
+    // Wake a sleeping server while the user types their credentials
+    wakeServer();
   }, []);
 
   const handleSubmit = async (e) => {
@@ -23,7 +25,11 @@ const LoginPage = () => {
       const data = await login(creds);
       authLogin(data.user, data.token);
     } catch (err) {
-      setError(err.response?.data?.error || 'Login failed. Check credentials.');
+      setError(
+        err.response
+          ? err.response.data?.error || 'Login failed. Check credentials.'
+          : 'Cannot reach the server. Please check the internet connection and try again.'
+      );
     } finally {
       setLoading(false);
     }

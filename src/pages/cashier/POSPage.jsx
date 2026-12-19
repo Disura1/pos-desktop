@@ -150,6 +150,7 @@ const POSPage = () => {
     adhocDiscountAmount: !selectedDiscount && parseFloat(adhocDiscount) > 0 ? parseFloat(adhocDiscount) : null,
     discountAmount: discountAmt, total, paymentMethod,
     amountTendered: parseFloat(amountTendered || total), branchId,
+    clientRef: crypto.randomUUID(),
   });
 
   const handleCheckout = async () => {
@@ -168,9 +169,25 @@ const POSPage = () => {
 
   const submitCheckout = async (payload) => {
     setLoading(true);
+    const attemptedAt = new Date().toISOString();
+    let res;
     try {
-      const res = await processCheckout(payload);
+      res = await processCheckout(payload);
+    } catch (err) {
+      await handleCheckoutFailure(err, payload, attemptedAt);
+      setLoading(false);
+      scanRef.current?.focus();
+      return;
+    }
 
+    // From here the sale IS saved on the server — never queue it again, whatever happens next.
+    const clearCart = () => {
+      setCart([]);
+      setSelectedDiscount(null);
+      setAdhocDiscount('');
+      setAmountTendered('');
+    };
+    try {
       window.electronAPI?.showNotification('Sale Complete', `Sale #${res.saleId} · ${fmtCurrency(total)}`);
 
       // Open cash drawer before printing receipt (cash sales only)
@@ -187,44 +204,55 @@ const POSPage = () => {
       });
 
       showMsg('success', `✅ Payment successful! Receipt: ${res.receiptNumber || '#'+res.saleId} · Change: ${fmtCurrency(change)}`);
-      setCart([]);
-      setSelectedDiscount(null);
-      setAdhocDiscount('');
-      setAmountTendered('');
-    } catch (err) {
-      if (isNetworkError(err)) {
-        // No connection — queue the sale locally instead of losing it
-        await queueOfflineSale(payload);
-
-        if (payload.paymentMethod === 'cash') {
-          window.electronAPI?.openCashDrawer?.();
-        }
-
-        const offlineReceiptNo = `OFFLINE-${Date.now()}`;
-        await printReceipt({
-          sale: {
-            receipt_number: offlineReceiptNo,
-            sale_date: new Date(),
-            subtotal: payload.subtotal, discount_amount: payload.discountAmount,
-            total_amount: payload.total, amount_tendered: payload.amountTendered,
-            change_amount: payload.amountTendered - payload.total,
-          },
-          items: cart.map(i => ({ product_name: i.name, sku: i.sku, size: i.size, color: i.color, quantity: i.quantity, unit_price: i.price, total_price: i.price * i.quantity, stated_price: i.stated_price || null })),
-          branchName: user.branchName,
-          cashierName: user.fullName || user.username,
-        });
-
-        showMsg('success', `⚠️ Offline — sale saved as ${offlineReceiptNo}, will sync automatically once reconnected.`);
-        setCart([]);
-        setSelectedDiscount(null);
-        setAdhocDiscount('');
-        setAmountTendered('');
-      } else {
-        showMsg('error', err.response?.data?.error || 'Checkout failed!');
-      }
+    } catch {
+      showMsg('success', `✅ Sale saved (${res.receiptNumber || '#'+res.saleId}), but the receipt could not be printed. Reprint it from Sales History.`);
     } finally {
+      clearCart();
       setLoading(false);
       scanRef.current?.focus();
+    }
+  };
+
+  const handleCheckoutFailure = async (err, payload, attemptedAt) => {
+    if (!isNetworkError(err)) {
+      showMsg('error', err.response?.data?.error || 'Checkout failed!');
+      return;
+    }
+    // No connection — queue the sale locally instead of losing it.
+    // saleDate keeps the real sale time; clientRef stops a double-save if the server did get it.
+    try {
+      await queueOfflineSale({ ...payload, saleDate: attemptedAt });
+    } catch {
+      showMsg('error', 'Could not save the sale. Please try again.');
+      return;
+    }
+
+    const soldItems = cart;
+    setCart([]);
+    setSelectedDiscount(null);
+    setAdhocDiscount('');
+    setAmountTendered('');
+
+    try {
+      if (payload.paymentMethod === 'cash') {
+        window.electronAPI?.openCashDrawer?.();
+      }
+      const offlineReceiptNo = `OFFLINE-${Date.now()}`;
+      await printReceipt({
+        sale: {
+          receipt_number: offlineReceiptNo,
+          sale_date: new Date(attemptedAt),
+          subtotal: payload.subtotal, discount_amount: payload.discountAmount,
+          total_amount: payload.total, amount_tendered: payload.amountTendered,
+          change_amount: payload.amountTendered - payload.total,
+        },
+        items: soldItems.map(i => ({ product_name: i.name, sku: i.sku, size: i.size, color: i.color, quantity: i.quantity, unit_price: i.price, total_price: i.price * i.quantity, stated_price: i.stated_price || null })),
+        branchName: user.branchName,
+        cashierName: user.fullName || user.username,
+      });
+      showMsg('success', `⚠️ Offline — sale saved as ${offlineReceiptNo}, will sync automatically once reconnected.`);
+    } catch {
+      showMsg('success', '⚠️ Offline — sale saved and will sync automatically, but the receipt could not be printed.');
     }
   };
 
