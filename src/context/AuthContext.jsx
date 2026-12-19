@@ -44,6 +44,24 @@ export const AuthProvider = ({ children }) => {
       const lastRefreshTs = verifyTimestamp(lastRefreshRaw);
       const refreshedRecently = lastRefreshTs && (Date.now() - lastRefreshTs) < fourHours;
 
+      // The server trusts the role/branch inside the login token, so if either changed
+      // since this user logged in, the saved session is out of date — make them log in again.
+      const accountChanged = (me) =>
+        me.role !== parsedUser.role || me.branchId !== parsedUser.branchId;
+      const forceRelogin = () => {
+        localStorage.removeItem('tg_user');
+        localStorage.removeItem('tg_token');
+        localStorage.removeItem('tg_last_refresh');
+        try { sessionStorage.setItem('tg_session_expired', '1'); } catch { /* ignore */ }
+        window.location.reload();
+      };
+      const verifyAccountUnchanged = () => {
+        apiClient
+          .get("/auth/me", { headers: { Authorization: `Bearer ${savedToken}` } })
+          .then((res) => { if (accountChanged(res.data)) forceRelogin(); })
+          .catch(() => {}); // offline or server asleep — keep working with the saved session
+      };
+
       if (isStale && !refreshedRecently) {
         // Set token first so apiClient can use it
         setToken(savedToken);
@@ -52,6 +70,7 @@ export const AuthProvider = ({ children }) => {
             headers: { Authorization: `Bearer ${savedToken}` },
           })
           .then((res) => {
+            if (accountChanged(res.data)) { forceRelogin(); return; }
             const freshUser = {
               ...parsedUser,
               fullName: res.data.full_name || null,
@@ -69,6 +88,7 @@ export const AuthProvider = ({ children }) => {
         setUser(parsedUser);
         setToken(savedToken);
         setLoading(false);
+        verifyAccountUnchanged();
       }
     } else {
       setLoading(false);

@@ -4,7 +4,7 @@ import { lookupSaleForReturn, searchSalesForReturn, processReturn, getReturnHist
 import { fmtCurrency, fmtDateTime } from "../../utils/formatters";
 import { printExchangeSlip } from "../../utils/printUtils";
 
-const ReturnsPage = () => {
+const ReturnsPage = ({ onGoToPOS }) => {
   const { user } = useAuth();
   const [receiptNumber, setReceiptNumber] = useState("");
   const [searchResults, setSearchResults] = useState([]);
@@ -15,6 +15,7 @@ const ReturnsPage = () => {
   const [reason, setReason] = useState("");
   const [looking, setLooking] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [lastExchange, setLastExchange] = useState(null);
   const [msg, setMsg] = useState({ text: "", type: "success" });
   const [history, setHistory] = useState([]);
   const [historyBranchId, setHistoryBranchId] = useState("");
@@ -111,6 +112,7 @@ const ReturnsPage = () => {
         refundMethod: 'exchange',
       });
       showMsg("success", `✅ Exchange of ${fmtCurrency(result.refundAmount)} processed successfully`);
+      setLastExchange({ number: result.returnNumber, value: result.refundAmount });
 
       // Print an exchange slip
       await printExchangeSlip({
@@ -147,6 +149,21 @@ const ReturnsPage = () => {
       <h2 style={{ marginBottom: 16 }}>↩️ Exchange</h2>
 
       {msg.text && <div className={`alert alert-${msg.type}`} style={{ marginBottom: 16 }}>{msg.text}</div>}
+
+      {lastExchange && onGoToPOS && (
+        <div className="card" style={{ marginBottom: 16, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+          <div>
+            <div style={{ fontWeight: 700 }}>Exchange {lastExchange.number} recorded</div>
+            <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+              Exchange value {fmtCurrency(lastExchange.value)} — now ring up the customer's replacement item(s).
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+            <button className="btn btn-ghost btn-sm" onClick={() => setLastExchange(null)}>Dismiss</button>
+            <button className="btn btn-primary" onClick={onGoToPOS}>🛒 Start new sale</button>
+          </div>
+        </div>
+      )}
 
       <div className="card" style={{ marginBottom: 20 }}>
         <div className="card-title" style={{ marginBottom: 10 }}>Look Up Sale</div>
@@ -241,7 +258,7 @@ const ReturnsPage = () => {
           <div style={{ display: "flex", gap: 14, marginTop: 16, flexWrap: "wrap" }}>
             <div style={{ flex: "1 1 200px" }}>
               <label className="form-label">Reason (optional)</label>
-              <input className="form-control" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Wrong size, defective, changed mind" />
+              <input className="form-control" maxLength={255} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Wrong size, defective, changed mind" />
             </div>
           </div>
 

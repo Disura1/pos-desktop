@@ -209,6 +209,10 @@ const OwnerReports = () => {
         </div>
       </div>
 
+      <div style={{ marginBottom: 12, fontSize: 12.5, fontWeight: 700, color: 'var(--pink-dark)' }}>
+        📊 Showing: {isManager ? (user.branchName || 'Your branch') : (branchId ? (branches.find(b => String(b.id) === String(branchId))?.branch_name || 'Selected branch') : 'All Branches')} · {startDate} to {endDate}
+      </div>
+
       {/* Tabs */}
       <div className="report-tabs" style={{ display: 'flex', gap: 4, marginBottom: 16, borderBottom: '2px solid var(--border)', paddingBottom: 0 }}>
         {tabs.map(t => (

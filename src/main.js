@@ -8,6 +8,7 @@ const fs = require('node:fs');
 
 const Store = require('electron-store');
 const offlineStore = new Store({ name: 'offline-data' });
+const settingsStore = new Store({ name: 'settings' });
 
 if (require('electron-squirrel-startup')) app.quit();
 // Auto-update only makes sense in a packaged, installed build — running it
@@ -23,6 +24,8 @@ if (app.isPackaged) {
 let mainWindow;
 let tray;
 let customerWindow = null;
+let lastCartData = null; // so a display switched on mid-sale shows the current cart
+const isCustomerDisplayEnabled = () => settingsStore.get('customerDisplayEnabled', false); // off by default
 
 // __dirname is .webpack/main/ after bundling — assets are copied there by CopyWebpackPlugin
 const ICON_PATH = path.join(__dirname, 'assets', 'icon.ico');
@@ -73,6 +76,8 @@ const createCustomerWindow = () => {
   const displays = screen.getAllDisplays();
   const externalDisplay = displays.find((d) => d.bounds.x !== 0 || d.bounds.y !== 0);
   if (!externalDisplay) return; // only one screen — nothing to open
+  if (!isCustomerDisplayEnabled()) return; // turned off by the cashier
+  if (customerWindow) return;
 
   customerWindow = new BrowserWindow({
     x: externalDisplay.bounds.x,
@@ -83,11 +88,16 @@ const createCustomerWindow = () => {
     frame: false,
     webPreferences: {
       preload: MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY,
+      // Tells preload.js to expose only the cart-display API to this window
+      additionalArguments: ['--customer-display'],
       contextIsolation: true,
       nodeIntegration: false,
     },
   });
   customerWindow.loadURL(`${MAIN_WINDOW_WEBPACK_ENTRY}?customerDisplay=1`);
+  customerWindow.webContents.once('did-finish-load', () => {
+    if (lastCartData) customerWindow?.webContents.send('cart-updated', lastCartData);
+  });
   customerWindow.on('closed', () => { customerWindow = null; });
 };
 
@@ -104,7 +114,12 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
-  app.setLoginItemSettings({ openAtLogin: true });
+  // Start with Windows is on by default for a packaged app, but only the first time —
+  // after that the user's choice (sidebar toggle) is respected.
+  if (app.isPackaged && !settingsStore.get('autoStartInitialized')) {
+    app.setLoginItemSettings({ openAtLogin: true });
+    settingsStore.set('autoStartInitialized', true);
+  }
 });
 
 app.on('window-all-closed', () => {
@@ -114,16 +129,26 @@ app.on('window-all-closed', () => {
 // ── IPC Handlers ──────────────────────────────────────────────────
 
 ipcMain.handle('cart-update', (event, cartData) => {
+  if (!isCustomerDisplayEnabled()) return; // display is off — nothing to update
+  lastCartData = cartData;
   customerWindow?.webContents.send('cart-updated', cartData);
 });
 
+const EXPORT_FILTERS = {
+  csv:  { name: 'CSV',   extensions: ['csv'] },
+  xlsx: { name: 'Excel', extensions: ['xlsx'] },
+  pdf:  { name: 'PDF',   extensions: ['pdf'] },
+};
 ipcMain.handle('export-file', async (event, { defaultName, content }) => {
+  const ext = String(defaultName || '').split('.').pop().toLowerCase();
   const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
     defaultPath: defaultName,
-    filters: [{ name: 'CSV', extensions: ['csv'] }],
+    filters: [EXPORT_FILTERS[ext] || EXPORT_FILTERS.csv],
   });
   if (canceled || !filePath) return { saved: false };
-  fs.writeFileSync(filePath, content, 'utf-8');
+  // Text (CSV) is written as UTF-8; binary files (xlsx / pdf) arrive as bytes
+  if (typeof content === 'string') fs.writeFileSync(filePath, content, 'utf-8');
+  else fs.writeFileSync(filePath, Buffer.from(content));
   return { saved: true, path: filePath };
 });
 
@@ -147,6 +172,16 @@ ipcMain.handle('offline-add-queue', (event, sale) => {
 
 ipcMain.handle('offline-remove-queue', (event, localId) => {
   const queue = offlineStore.get('queue', []).filter((q) => q.localId !== localId);
+  offlineStore.set('queue', queue);
+  return true;
+});
+
+ipcMain.handle('offline-update-queue', (event, localId, patch) => {
+  if (typeof localId !== 'string' || !patch || typeof patch !== 'object') return false;
+  const allowed = {};
+  if ('failed' in patch) allowed.failed = !!patch.failed;
+  if ('error' in patch) allowed.error = patch.error ? String(patch.error).slice(0, 300) : null;
+  const queue = offlineStore.get('queue', []).map((q) => (q.localId === localId ? { ...q, ...allowed } : q));
   offlineStore.set('queue', queue);
   return true;
 });
@@ -183,28 +218,38 @@ ipcMain.handle('print-receipt', async (event, receiptHtml) => {
     height: 800,
     webPreferences: { nodeIntegration: false, contextIsolation: true },
   });
+  const closePrintWin = () => { if (!printWin.isDestroyed()) printWin.close(); };
 
-  await printWin.loadURL(`file://${tmpFile}`);
-  // Measure exact content height so the printed page has no trailing blank paper.
-  const contentHeightPx = await printWin.webContents.executeJavaScript(
-    'document.body.scrollHeight'
-  );
-  fs.unlink(tmpFile, () => {});
+  try {
+    await printWin.loadURL(`file://${tmpFile}`);
+    // Measure exact content height so the printed page has no trailing blank paper.
+    const contentHeightPx = await printWin.webContents.executeJavaScript(
+      'document.body.scrollHeight'
+    );
 
-  // Convert px (96dpi) → microns. Add 6mm (6000µm) bottom feed so the last line
-  // clears the cutter blade before the printer cuts/stops.
-  const heightMicrons = Math.round(contentHeightPx / 96 * 25.4 * 1000) + 3000;
-  const widthMicrons  = 80000; // 80mm roll
+    // Convert px (96dpi) → microns. Add 6mm (6000µm) bottom feed so the last line
+    // clears the cutter blade before the printer cuts/stops.
+    const heightMicrons = Math.round(contentHeightPx / 96 * 25.4 * 1000) + 3000;
+    const widthMicrons  = 80000; // 80mm roll
 
-  printWin.webContents.print(
-    {
-      silent: true,
-      printBackground: false,
-      margins: { marginType: 'none' },
-      pageSize: { width: widthMicrons, height: heightMicrons },
-    },
-    () => printWin.close()
-  );
+    printWin.webContents.print(
+      {
+        silent: true,
+        printBackground: false,
+        margins: { marginType: 'none' },
+        pageSize: { width: widthMicrons, height: heightMicrons },
+      },
+      closePrintWin
+    );
+    return true;
+  } catch (err) {
+    // Never leave a hidden window behind if loading or printing fails
+    console.error('print-receipt failed:', err);
+    closePrintWin();
+    return false;
+  } finally {
+    fs.unlink(tmpFile, () => {});
+  }
 });
 
 ipcMain.handle('print-label', async (event, { html, widthMicrons, heightMicrons }) => {
@@ -227,18 +272,24 @@ ipcMain.handle('print-label', async (event, { html, widthMicrons, heightMicrons 
     webPreferences: { nodeIntegration: false, contextIsolation: true },
   });
 
-  await printWin.loadURL(`file://${tmpFile}`);
-  fs.unlink(tmpFile, () => {});
-
-  printWin.webContents.print(
-    {
-      silent: true,
-      printBackground: true,
-      margins: { marginType: 'none' },
-      pageSize: { width: widthMicrons, height: heightMicrons },
-    },
-    () => printWin.close()
-  );
+  const closePrintWin = () => { if (!printWin.isDestroyed()) printWin.close(); };
+  try {
+    await printWin.loadURL(`file://${tmpFile}`);
+    printWin.webContents.print(
+      {
+        silent: true,
+        printBackground: true,
+        margins: { marginType: 'none' },
+        pageSize: { width: widthMicrons, height: heightMicrons },
+      },
+      closePrintWin
+    );
+  } catch (err) {
+    console.error('print-label failed:', err);
+    closePrintWin();
+  } finally {
+    fs.unlink(tmpFile, () => {});
+  }
 });
 
 ipcMain.handle('open-cash-drawer', async () => {
@@ -307,3 +358,20 @@ ipcMain.handle('maximize-window', () => {
 });
 
 ipcMain.handle('get-app-version', () => app.getVersion());
+ipcMain.handle('get-customer-display', () => ({
+  enabled: isCustomerDisplayEnabled(),
+  // lets the UI say "no second screen detected" instead of looking broken
+  hasSecondScreen: screen.getAllDisplays().some((d) => d.bounds.x !== 0 || d.bounds.y !== 0),
+}));
+ipcMain.handle('set-customer-display', (event, enabled) => {
+  settingsStore.set('customerDisplayEnabled', !!enabled);
+  if (enabled) createCustomerWindow();
+  else if (customerWindow) customerWindow.close();
+  return isCustomerDisplayEnabled();
+});
+ipcMain.handle('get-auto-start', () => app.getLoginItemSettings().openAtLogin);
+ipcMain.handle('set-auto-start', (event, enabled) => {
+  if (!app.isPackaged) return false; // dev builds must never register themselves to start with Windows
+  app.setLoginItemSettings({ openAtLogin: !!enabled });
+  return app.getLoginItemSettings().openAtLogin;
+});

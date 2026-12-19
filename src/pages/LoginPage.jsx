@@ -1,30 +1,49 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { login } from '../services/authService';
+import { login, wakeServer } from '../services/authService';
 import logo from '../assets/logo.jpg';
 
 const LoginPage = () => {
   const { login: authLogin } = useAuth();
   const [creds, setCreds]       = useState({ username: '', password: '' });
   const [loading, setLoading]   = useState(false);
-  const [error, setError]       = useState('');
+  const [error, setError]       = useState(() => {
+    try {
+      if (sessionStorage.getItem('tg_session_expired')) {
+        sessionStorage.removeItem('tg_session_expired');
+        return 'Your session expired. Please log in again.';
+      }
+    } catch { /* ignore */ }
+    return '';
+  });
   const [showPw, setShowPw]     = useState(false);
+  const [slow, setSlow]         = useState(false);
   const [appVersion, setAppVersion] = useState('');
 
   useEffect(() => {
     window.electronAPI?.getAppVersion().then(setAppVersion).catch(() => {});
+    // Wake a sleeping server while the user types their credentials
+    wakeServer();
   }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
     setLoading(true);
+    // A sleeping server can take up to a minute to wake — tell the user it's working
+    const slowTimer = setTimeout(() => setSlow(true), 4000);
     try {
       const data = await login(creds);
       authLogin(data.user, data.token);
     } catch (err) {
-      setError(err.response?.data?.error || 'Login failed. Check credentials.');
+      setError(
+        err.response
+          ? err.response.data?.error || 'Login failed. Check credentials.'
+          : 'Cannot reach the server. Please check the internet connection and try again.'
+      );
     } finally {
+      clearTimeout(slowTimer);
+      setSlow(false);
       setLoading(false);
     }
   };
@@ -103,6 +122,11 @@ const LoginPage = () => {
           >
             {loading ? <span className="spinner" /> : '🔑 Sign In'}
           </button>
+          {slow && (
+            <div style={{ marginTop: 10, textAlign: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
+              Connecting to the server… this can take up to a minute if it was idle. Please wait.
+            </div>
+          )}
         </form>
 
         <p style={{ textAlign: 'center', fontSize: 11, color: 'var(--text-muted)', marginTop: 24 }}>

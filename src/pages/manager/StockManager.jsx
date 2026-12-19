@@ -6,6 +6,7 @@ import {
   updateThreshold,
 } from "../../services/stockService";
 import { fmtCurrency } from "../../utils/formatters";
+import { StockKpiCards, StockExportButtons } from "../../components/StockExtras";
 
 const StockManager = () => {
   const { user } = useAuth();
@@ -130,6 +131,8 @@ const StockManager = () => {
 
   return (
     <div className="page-content">
+      <StockKpiCards rows={inventory} />
+
       {/* Stats bar — click to filter */}
       <div
         style={{ display: "flex", gap: 14, marginBottom: 20, flexWrap: "wrap" }}
@@ -161,6 +164,9 @@ const StockManager = () => {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
+        </div>
+        <div style={{ display: "flex", alignItems: "flex-end", flexWrap: "wrap" }}>
+          <StockExportButtons rows={filtered} title="Stock Report" subtitle={`Branch: ${user?.branchName || ""}`.trim()} />
         </div>
       </div>
 
