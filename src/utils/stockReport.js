@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import writeXlsxFile from 'write-excel-file/universal-single-thread';
 import { exportToCSV } from './csvExport';
+import { saveFile } from './saveFile';
 
 const num = (v) => (v == null || v === '' || isNaN(Number(v)) ? 0 : Number(v));
 const price = (r) => num(r.variant_price || r.base_price);
@@ -58,7 +59,7 @@ export const exportStockXLSX = async (rows, { withCost = true } = {}) => {
   );
   const widths = cols.map((c) => ({ width: c.label === 'Product' ? 32 : c.label === 'Branch' ? 18 : 12 }));
   const buffer = await writeXlsxFile([header, ...body], { columns: widths, sheet: 'Stock' }).toArrayBuffer();
-  return window.electronAPI.exportFile(`stock-${stamp()}.xlsx`, new Uint8Array(buffer));
+  return saveFile(`stock-${stamp()}.xlsx`, new Uint8Array(buffer));
 };
 
 export const exportStockPDF = async (rows, { withCost = true, title = 'Stock Report', subtitle = '' } = {}) => {
@@ -98,5 +99,5 @@ export const exportStockPDF = async (rows, { withCost = true, title = 'Stock Rep
       doc.setTextColor(0);
     },
   });
-  return window.electronAPI.exportFile(`stock-${stamp()}.pdf`, new Uint8Array(doc.output('arraybuffer')));
+  return saveFile(`stock-${stamp()}.pdf`, new Uint8Array(doc.output('arraybuffer')));
 };

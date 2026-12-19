@@ -1,3 +1,5 @@
+import { saveFile } from './saveFile';
+
 // Escapes a value for safe CSV output — wraps in quotes if it contains
 // a comma, quote, or newline, and doubles any internal quotes.
 const escapeCsvField = (value) => {
@@ -17,5 +19,5 @@ export const exportToCSV = async (filename, headers, rows) => {
       .join(','),
   );
   const csv = [headerLine, ...dataLines].join('\n');
-  return window.electronAPI.exportFile(filename, csv);
+  return saveFile(filename, csv);
 };

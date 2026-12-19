@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { getSaleHistory, getSaleDetail } from '../../services/saleService';
+import { getSaleHistory, getSaleDetail, getReturnsTotal } from '../../services/saleService';
 import { printReceipt } from '../../utils/printUtils';
 import { fmtCurrency, fmtDateTime, fmtDate } from '../../utils/formatters';
 import { exportToCSV } from '../../utils/csvExport';
@@ -43,6 +43,7 @@ const SalesHistory = () => {
 
   // Data
   const [sales,    setSales]   = useState([]);
+  const [returnsTotal, setReturnsTotal] = useState(0); // returns made on the selected day(s)
   const [loading,  setLoading] = useState(false);
   const [detail,   setDetail]  = useState(null);
   const [printing, setPrinting] = useState(false);
@@ -63,6 +64,8 @@ const SalesHistory = () => {
       date:     apiDate || undefined,
       limit:    200,
     }).then(setSales).catch(() => setSales([])).finally(() => setLoading(false));
+    getReturnsTotal({ branchId: user?.branchId || undefined, date: apiDate || undefined })
+      .then(setReturnsTotal).catch(() => setReturnsTotal(0));
   };
 
   useEffect(() => { load(); }, [apiDate]);
@@ -85,12 +88,21 @@ const SalesHistory = () => {
   }, [sales, paymentFilter, minPrice, maxPrice, searchId]);
 
   // Summary stats of filtered results
-  const stats = useMemo(() => ({
-    count:    filtered.length,
-    revenue:  filtered.reduce((s, r) => s + parseFloat(r.total_amount), 0),
-    cash:     filtered.filter(r => r.payment_method === 'cash').length,
-    card:     filtered.filter(r => r.payment_method === 'card').length,
-  }), [filtered]);
+  const hasActiveFilters = paymentFilter !== 'all' || minPrice || maxPrice || searchId;
+  const stats = useMemo(() => {
+    const gross = filtered.reduce((s, r) => s + parseFloat(r.total_amount), 0);
+    // Same rule as the manager/owner reports: sales of the day minus returns made that day.
+    // Returns can't be split by payment type / price / search, so they are only deducted
+    // when no such filter is active.
+    const returns = hasActiveFilters ? 0 : returnsTotal;
+    return {
+      count:   filtered.length,
+      revenue: gross - returns,
+      returns,
+      cash:    filtered.filter(r => r.payment_method === 'cash').length,
+      card:    filtered.filter(r => r.payment_method === 'card').length,
+    };
+  }, [filtered, returnsTotal, hasActiveFilters]);
 
   const exportSales = async () => {
     await exportToCSV('my-sales.csv', [
@@ -100,8 +112,6 @@ const SalesHistory = () => {
       { label: 'Payment', value: 'payment_method' },
     ], filtered);
   };
-
-  const hasActiveFilters = paymentFilter !== 'all' || minPrice || maxPrice || searchId;
 
   const resetFilters = () => {
     setPaymentFilter('all');
@@ -261,13 +271,14 @@ const SalesHistory = () => {
       <div style={{ display: 'flex', gap: 12, marginBottom: 16 }}>
         {[
           { label: 'Transactions',  value: stats.count,            color: 'var(--pink)',    icon: '🧾' },
-          { label: 'Total Revenue', value: fmtCurrency(stats.revenue), color: '#4CAF50',   icon: '💰' },
+          { label: stats.returns > 0 ? 'Net Revenue (after returns)' : 'Total Revenue', value: fmtCurrency(stats.revenue), color: '#4CAF50',   icon: '💰', note: stats.returns > 0 ? `Returns deducted: ${fmtCurrency(stats.returns)}` : (hasActiveFilters ? 'Before returns (filter active)' : null) },
           { label: 'Cash Sales',    value: stats.cash,             color: '#2196F3',        icon: '💵' },
           { label: 'Card Sales',    value: stats.card,             color: '#9C27B0',        icon: '💳' },
         ].map((s, i) => (
           <div key={i} className="card" style={{ flex: 1, padding: '12px 16px', borderLeft: `4px solid ${s.color}` }}>
             <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 600 }}>{s.icon} {s.label}</div>
             <div style={{ fontSize: 18, fontWeight: 800, color: s.color, marginTop: 4 }}>{s.value}</div>
+            {s.note && <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 }}>{s.note}</div>}
           </div>
         ))}
       </div>

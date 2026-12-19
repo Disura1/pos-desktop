@@ -142,6 +142,10 @@ const OwnerDashboard = () => {
         </div>
       )}
 
+      <div style={{ marginBottom: 14, display: "inline-block", padding: "4px 12px", borderRadius: 20, background: "var(--pink-light)", color: "var(--pink-dark)", fontSize: 12, fontWeight: 700 }}>
+        📊 Showing: All Branches (company-wide)
+      </div>
+
       {/* KPI Row */}
       <div className="kpi-grid">
         <div className="kpi-card" style={{ "--kpi-color": "var(--pink)" }}>
