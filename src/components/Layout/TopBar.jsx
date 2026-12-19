@@ -46,8 +46,8 @@ const TopBar = ({ currentView, sidebarToggle }) => {
   return (
     <header className="topbar">
       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-        {/* Sidebar toggle button (web: all roles; desktop: cashier only) */}
-        {sidebarToggle && (
+        {/* Opens the sidebar (web: all roles; desktop: cashier only). While it is open, the sidebar's own ✕ closes it. */}
+        {sidebarToggle && !sidebarToggle.isOpen && (
           <button
             onClick={sidebarToggle.onToggle}
             title="Menu"

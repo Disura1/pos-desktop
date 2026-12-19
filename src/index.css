@@ -122,7 +122,17 @@ input, select, textarea { font-family: var(--font); }
 .form-control { width: 100%; padding: 9px 13px; border: 1.5px solid var(--border); border-radius: var(--radius-sm); font-size: 13.5px; color: var(--text); background: #fff; transition: border-color 0.15s, box-shadow 0.15s; }
 .form-control:focus { border-color: var(--pink); box-shadow: 0 0 0 3px rgba(233,30,99,0.1); outline: none; }
 .form-control::placeholder { color: var(--text-muted); }
-select.form-control { cursor: pointer; }
+select.form-control {
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 34px;
+  background-color: #fff;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%236b7280' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 13px center;
+  background-size: 12px 8px;
+}
 textarea.form-control { resize: vertical; min-height: 80px; }
 
 /* ── Table ───────────────────────────────────────────────── */
